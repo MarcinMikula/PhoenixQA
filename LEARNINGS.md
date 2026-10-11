@@ -5398,7 +5398,79 @@ number yet, exactly because both prior timing mechanisms
 (`VITE_VISIBILITY_DELAY_MS`, `VITE_POINTER_EVENTS_OVERLAY_MS`) needed a
 real live run to find their working value, not arithmetic alone.
 
+### [Verification] Live confirmation: `ENABLED`'s `WAIT_AND_RETRY` execution works end-to-end — a longer margin-finding story than `VISIBLE`/`RECEIVES_EVENTS`
+
+First live run against `disabledState.js` TRANSIENT mode. Took four
+config attempts before landing the right value — worth recording the
+full sequence, since the WRONG reasoning at each step is as instructive
+as the right answer, same spirit as the `VISIBLE`/`RECEIVES_EVENTS`
+margin entries before this one.
+
+**Attempt 1 — `VITE_DISABLED_STATE_MS=15000` — both tests failed,
+`no_safe_recovery` both times.** Reasoning error: applied
+`pointerEventsOverlay.jsx`'s margin logic (sized against TOTAL pipeline
+latency including the LLM round-trip) to a mechanism that actually
+needed `VISIBLE`'s margin logic (a narrow, fixed observation window).
+
+**Attempt 2 — `VITE_DISABLED_STATE_MS=10800` — same failure.**
+Reasoning error: scaled `VISIBLE`'s working value (`30800`, sized
+against `fill()`'s `30000ms` default timeout) onto `click()`'s
+`10000ms` default timeout (`10000+800`) — correct STRUCTURE, wrong
+arithmetic, since `click()`'s timeout and `fill()`'s aren't the only
+variables in play.
+
+**Attempt 3 — `VITE_DISABLED_STATE_MS=12000` — same failure again,**
+landing between attempts 1 and 2 without resolving anything — three
+data points that didn't bracket cleanly, which was itself the signal
+that the mental model (not just the arithmetic) was wrong, not merely
+imprecise.
+
+**Diagnosis: direct measurement, not more arithmetic on paper.** Added
+temporary `console.log`/`print` instrumentation to measure the REAL
+mount→click→observation-window→enable timeline. First instrumentation
+attempt used `performance.now()` (JS, relative to navigation start) vs.
+`time.time()` (Python, Unix epoch) — two different clocks, impossible
+to correlate directly. Corrected to `Date.now()` (JS) vs.
+`time.time() * 1000` (Python) — both Unix-epoch milliseconds,
+directly subtractable. Also added temporary print statements inside
+`ActionabilityCollector._collect_enabled_context()` itself to log the
+exact t0/t1 collection timestamps, not just infer them.
+
+**What the real measurement showed, confirmed via `React.StrictMode`'s
+double-invoke artifact (two `MOUNTED` logs 1ms apart — expected, the
+first timer gets cleaned up) and the browser DevTools Console (not the
+Elements panel — a real mix-up along the way, worth naming since it
+wasted a round-trip):** `click()` starts only ~136ms after mount (both
+`fill()`s are near-instant with rotation off) — NOT the ~2000ms this
+project's own earlier margin reasoning assumed. The observation window
+opens at `~10649ms` (click()'s `10000ms` timeout + `~513ms` collector
+overhead) and closes at `~11866ms` (`+1200ms` window) — `~1217ms` wide,
+matching `_VISIBLE_OBSERVATION_WINDOW_MS=1200` almost exactly. All
+three failed attempts (`15000`, `10800`, `12000`) landed OUTSIDE this
+specific, narrow, measured interval — not because the underlying
+PATTERN (window-based margin, not total-latency margin) was wrong, but
+because every value was arithmetic on an incorrect assumption about
+when `click()` actually starts.
+
+**Working value, confirmed 2/2: `VITE_DISABLED_STATE_MS=11200`** —
+aimed at the middle of the measured `[10649, 11866]` window with margin
+on both sides. `healing_decisions.log`/diagnostic trace confirmed:
+`t0: disabled=True`, `ENABLING` inside the window, `t1: disabled=False`
+— the model correctly read the real change, `Healer` executed
+`wait_and_retry`, both tests passed.
+
+**Process note, stated plainly:** three wrong config values in a row,
+corrected only by measuring instead of continuing to reason from an
+unverified mental model, is exactly the discipline this project's own
+`LEARNINGS.md` has argued for since Sprint 2 — and a useful reminder
+that even having successfully found two prior margins (`VISIBLE`,
+`RECEIVES_EVENTS`) doesn't make the THIRD one derivable by pattern-
+matching the first two; each mechanism's actual timing has to be
+checked, not assumed from the shape of a previous success.
+
 ### [Follow-up] Remaining next steps
+
+
 
 
 
@@ -5583,4 +5655,4 @@ real live run to find their working value, not arithmetic alone.
 - Sprint 8 Option A widened to `RECEIVES_EVENTS`: DONE — `WAIT_AND_RETRY`/`NO_SAFE_RECOVERY` execution now shared by both `VISIBLE` and `RECEIVES_EVENTS` (`DISMISS_BLOCKER` still excluded, no DOM-validated guardrail exists for it). Methods renamed `_execute_wait_and_retry_safe/_autonomous` to stop lying about scope. Caught and fixed a real gap via a new test: `action.reason` wasn't cross-checked against `context.category`, now fixed with an explicit `FailureCategory.ACTIONABILITY` guard. 188/188 full suite, pyflakes clean. **Not yet live-verified for `RECEIVES_EVENTS`** — next step. See `LEARNINGS.md` "[Implementation] Execution widened to RECEIVES_EVENTS"
 - Chaos App: `pointerEventsOverlay.jsx` gained a TRANSIENT mode (mirrors `visibilityDelay.jsx`) — `RECEIVES_EVENTS`' `WAIT_AND_RETRY` had NO way to be live-tested before this, since the overlay was permanent-only. Migration (not addition): `active` boolean → `mode`/`delayMs`, threaded consistently, verified via a real `npm run build`. Also fixed a stale `30500` recommendation for `VITE_VISIBILITY_DELAY_MS` in `chaos_app/.env.example`. **The actual live pytest run — still not done.** See `LEARNINGS.md` "[Implementation] pointerEventsOverlay.jsx gains a TRANSIENT mode"
 - Sprint 8 Option A `RECEIVES_EVENTS` widening: LIVE-VERIFIED — `WAIT_AND_RETRY` confirmed end-to-end (2/2, `healing_decisions.log` shows `receives_events`/`wait_and_retry`/`accepted:true`/`autonomous`). First attempt (`VITE_POINTER_EVENTS_OVERLAY_MS=3000`) too short — overlay vanished before `click()` was first attempted at all, mirror-image of `VISIBLE`'s margin mistake in the opposite direction. Corrected to `15000`, works. Curiosity: model's `suggested_wait_ms=3000` didn't match its own stated "15 seconds" reasoning, but pipeline latency (click timeout + LLM round-trip) already exceeded the overlay's lifetime by the time the wait even started, so it didn't matter. See `LEARNINGS.md` "[Verification] Live confirmation: RECEIVES_EVENTS' WAIT_AND_RETRY execution"
-- Third `ActionabilityReason` (`ENABLED`): DECIDED AND IMPLEMENTED — mirrors `VISIBLE`'s evidence model (observed state change), not `RECEIVES_EVENTS`' (declared CSS capability). Full vertical slice: `disabledState.js` hook (Chaos App, `npm run build`-verified), `ActionabilityCollector._collect_enabled_context()`, `enabled_prompt.py`, `validate_enabled_strategy()`, `OllamaProvider` dispatch, AND `Healer` execution widened in the same pass (no `DISMISS_BLOCKER`-style risky third strategy for this reason, so no reason to split into two review cycles like `RECEIVES_EVENTS` needed). Caught and fixed a real, previously-undiscovered docstring bug in already-shipped `VISIBLE` code along the way (see [Decision + Implementation] entry) — two new regression tests close a real gap in `VISIBLE`'s own test coverage, not just `ENABLED`'s. 26 new tests, 214/214 full suite, pyflakes clean. **Not yet live-verified** — next concrete step, likely needs its own timing-margin discovery pass like `VISIBLE`/`RECEIVES_EVENTS` did. See `LEARNINGS.md` "[Decision + Implementation] Third ActionabilityReason — ENABLED"
+- Third `ActionabilityReason` (`ENABLED`): DECIDED AND IMPLEMENTED — mirrors `VISIBLE`'s evidence model (observed state change), not `RECEIVES_EVENTS`' (declared CSS capability). Full vertical slice: `disabledState.js` hook (Chaos App, `npm run build`-verified), `ActionabilityCollector._collect_enabled_context()`, `enabled_prompt.py`, `validate_enabled_strategy()`, `OllamaProvider` dispatch, AND `Healer` execution widened in the same pass (no `DISMISS_BLOCKER`-style risky third strategy for this reason, so no reason to split into two review cycles like `RECEIVES_EVENTS` needed). Caught and fixed a real, previously-undiscovered docstring bug in already-shipped `VISIBLE` code along the way (see [Decision + Implementation] entry) — two new regression tests close a real gap in `VISIBLE`'s own test coverage, not just `ENABLED`'s. 26 new tests, 214/214 full suite, pyflakes clean. ~~Not yet live-verified~~ — DONE, 2/2 consistent, after a longer margin-finding story than VISIBLE/RECEIVES_EVENTS (three wrong config values corrected only by direct measurement, not more arithmetic). Working value: `VITE_DISABLED_STATE_MS=11200`. See `LEARNINGS.md` "[Decision + Implementation] Third ActionabilityReason — ENABLED" and "[Verification] Live confirmation: ENABLED's WAIT_AND_RETRY execution"

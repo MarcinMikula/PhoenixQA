@@ -59,11 +59,11 @@ FailureCategory.ACTIONABILITY        # locator resolved, action could not procee
 │       validated by actionability_policy.py)                              no_safe_recovery, transient → wait_and_retry). Healer
 │                                                                            EXECUTES wait_and_retry, live-verified (2/2, autonomous
 │                                                                            + safe mode UX confirmed).
-├── reason: ENABLED                                                    🟡 Same temporal model as VISIBLE — collector, prompt,
+├── reason: ENABLED                                                    🟢 Same temporal model as VISIBLE — collector, prompt,
 │   └── action: ActionabilityStrategy (temporal t0/t1 evidence,            policy, provider wiring, AND Healer execution all
-│       validated by actionability_policy.py)                              implemented and unit-verified (Sprint 8). NOT yet
-│                                                                            live-verified — chaos_app/disabledState.js exists,
-│                                                                            no live pytest run against it yet.
+│       validated by actionability_policy.py)                              implemented, unit-verified, AND live-verified 2/2
+│                                                                            (Sprint 8, VITE_DISABLED_STATE_MS=11200 after three
+│                                                                            wrong guesses corrected by direct measurement).
 ├── reason: EDITABLE                                                   ⬜ not started
 ├── reason: STABLE                                                     ⬜ blocked — no deterministic Chaos App mechanism, see LEARNINGS.md Sprint 6B (decision)
 └── reason: RECEIVES_EVENTS (names the specific blocking element)      🟢 Context collected + ActionabilityStrategy genuinely PRODUCED
