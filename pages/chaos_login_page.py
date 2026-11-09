@@ -5,7 +5,6 @@ Selectors will intentionally break — PhoenixQA heals them.
 Mirrors qa-automation-framework LoginPage pattern.
 """
 from pages.base_page import BasePage
-from config.settings import Settings
 
 
 class ChaosLoginPage(BasePage):

@@ -39,7 +39,7 @@ def _make_page_with_click_failure():
 
 
 def _make_base_page_with_mocked_healer(page):
-    base_page = BasePage(page, settings=MagicMock(default_timeout=10000))
+    base_page = BasePage(page, settings=MagicMock(default_timeout=10000, healing_timeout=30000))
     base_page._healer = MagicMock()  # bypasses _get_healer()'s real construction
     return base_page
 
@@ -124,4 +124,28 @@ class TestBasePageFillHealingExceptionHandling:
         with pytest.raises(PlaywrightTimeout, match="Timeout 30000ms exceeded"):
             base_page.fill("[data-testid='username']", "admin", healing=True)
 
-        failing_locator.fill.assert_called_once_with("admin")
+        # Regression guard for the healing_timeout fix (see base_page.py's
+        # module docstring "BUG FIX") — fill() must pass an EXPLICIT
+        # timeout now, matching click()'s long-standing pattern, instead
+        # of silently relying on Playwright's own unrelated default.
+        failing_locator.fill.assert_called_once_with("admin", timeout=30000)
+
+    def test_successful_heal_retries_with_healed_selector_no_exception(self):
+        # fill()'s counterpart to click()'s equivalent test above — this
+        # exact test did not exist before (a real, pre-existing coverage
+        # gap in fill()'s retry path, found while fixing the
+        # healing_timeout bug and noticing click()'s class had this test
+        # but fill()'s didn't). Also confirms the fix applies to BOTH
+        # fill() calls — the original attempt (covered by the rejection
+        # test above) AND the retry-after-heal attempt (covered here) —
+        # not just one of the two call sites.
+        page, failing_locator = self._make_page_with_fill_failure()
+        healed_locator = MagicMock()  # fill() succeeds, no side_effect
+        page.locator.side_effect = [failing_locator, healed_locator]
+
+        base_page = _make_base_page_with_mocked_healer(page)
+        base_page._healer.attempt_heal.return_value = "[data-testid='username-4t64']"
+
+        base_page.fill("[data-testid='username']", "admin", healing=True)
+
+        healed_locator.fill.assert_called_once_with("admin", timeout=30000)

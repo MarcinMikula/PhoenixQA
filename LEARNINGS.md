@@ -5468,7 +5468,77 @@ that even having successfully found two prior margins (`VISIBLE`,
 matching the first two; each mechanism's actual timing has to be
 checked, not assumed from the shape of a previous success.
 
+### [Implementation] "Mały porządek" — timing constants named, and a real bug found while doing it
+
+Started as a documentation-only cleanup (point the three chaos
+mechanism `.env.example` comments at real named config instead of
+vague "Playwright's own default" language) — turned into a real code
+fix once the derivation was checked closely rather than assumed.
+
+**Real bug found: `fill()` never actually used `HEALING_TIMEOUT` at
+all.** `BasePage.fill()` called `.fill(value)` with no `timeout`
+argument — silently relying on Playwright's own internal default
+(`30000ms`) instead of `self.settings.healing_timeout`. `click()`, by
+contrast, has always correctly passed `timeout=self.timeout`
+(`settings.default_timeout`) explicitly. `HEALING_TIMEOUT=30000` sat in
+`config/settings.py` and every `.env`/`.env.example` since the
+project's start, doing nothing — its value happened to numerically
+match Playwright's unrelated default, which is exactly why this went
+unnoticed for this long: `fill()`'s real-world behavior never visibly
+changed, so nothing ever prompted checking whether the setting was
+wired up. Caught only because this cleanup pass required naming WHICH
+config value each chaos mechanism's margin actually depends on — doing
+that precisely meant re-reading `fill()` closely enough to notice the
+asymmetry with `click()`.
+
+**Fixed:** `BasePage.__init__` gains `self.healing_timeout =
+settings.healing_timeout`; both `fill()` call sites (original attempt
+and retry-after-heal) now pass `timeout=self.healing_timeout`
+explicitly, mirroring `click()`'s existing pattern. `HEALING_TIMEOUT`
+is now a real, load-bearing setting, not a documented-but-ignored one.
+No behavior change at the current default (`30000` either way) — but
+anyone who changes `HEALING_TIMEOUT` in their own `.env` will now see
+`fill()` actually respond to it, instead of silently continuing to use
+Playwright's `30000ms` regardless.
+
+**A second, smaller gap found and closed in the same pass:**
+`fill()`'s retry-after-heal path had never had a "successful heal"
+test — `click()`'s equivalent test class has one, `fill()`'s didn't.
+Added, mirroring `click()`'s version, and incidentally confirms the
+`healing_timeout` fix reaches BOTH `fill()` call sites, not just the
+one the rejection test already covered.
+
+**Also removed:** a genuinely unused `from config.settings import
+Settings` in `pages/chaos_login_page.py`, caught by pyflakes during
+this same verification pass (never used directly in that file — only
+as a type hint in the parent `BasePage` class).
+
+**Documentation, the originally-intended scope:** all three chaos
+mechanism margin comments (`VITE_POINTER_EVENTS_OVERLAY_MS`,
+`VITE_VISIBILITY_DELAY_MS`, `VITE_DISABLED_STATE_MS`) now name
+`DEFAULT_TIMEOUT`/`HEALING_TIMEOUT` explicitly instead of saying
+"Playwright's own default" — and root `.env.example`'s own comments on
+those two variables now point back at which chaos mechanisms depend on
+them, closing the loop in both directions. Also fixed a genuine
+regression from the previous commit: `VITE_DISABLED_STATE_MS`'s
+comment still said "Not yet live-tested" despite that same commit's
+message claiming it was updated — the live-verification commit's own
+`.env.example` edit apparently didn't land as described. Caught by
+re-reading the file fresh after a clean clone rather than trusting the
+previous commit message's own account of what it changed.
+
+**Explicitly NOT touched:** none of the three confirmed working margin
+values (`15000`, `30800`, `11200`) changed. This pass is about making
+their DERIVATION traceable to real config, not about re-deriving or
+second-guessing values already confirmed live, 2/2, in each case.
+
+5 new/changed test assertions (1 updated, 1 new) in
+`test_base_page.py`. 215/215 full suite, pyflakes clean (including a
+real, newly-surfaced warning in `chaos_login_page.py`, also fixed).
+
 ### [Follow-up] Remaining next steps
+
+
 
 
 
@@ -5656,3 +5726,4 @@ checked, not assumed from the shape of a previous success.
 - Chaos App: `pointerEventsOverlay.jsx` gained a TRANSIENT mode (mirrors `visibilityDelay.jsx`) — `RECEIVES_EVENTS`' `WAIT_AND_RETRY` had NO way to be live-tested before this, since the overlay was permanent-only. Migration (not addition): `active` boolean → `mode`/`delayMs`, threaded consistently, verified via a real `npm run build`. Also fixed a stale `30500` recommendation for `VITE_VISIBILITY_DELAY_MS` in `chaos_app/.env.example`. **The actual live pytest run — still not done.** See `LEARNINGS.md` "[Implementation] pointerEventsOverlay.jsx gains a TRANSIENT mode"
 - Sprint 8 Option A `RECEIVES_EVENTS` widening: LIVE-VERIFIED — `WAIT_AND_RETRY` confirmed end-to-end (2/2, `healing_decisions.log` shows `receives_events`/`wait_and_retry`/`accepted:true`/`autonomous`). First attempt (`VITE_POINTER_EVENTS_OVERLAY_MS=3000`) too short — overlay vanished before `click()` was first attempted at all, mirror-image of `VISIBLE`'s margin mistake in the opposite direction. Corrected to `15000`, works. Curiosity: model's `suggested_wait_ms=3000` didn't match its own stated "15 seconds" reasoning, but pipeline latency (click timeout + LLM round-trip) already exceeded the overlay's lifetime by the time the wait even started, so it didn't matter. See `LEARNINGS.md` "[Verification] Live confirmation: RECEIVES_EVENTS' WAIT_AND_RETRY execution"
 - Third `ActionabilityReason` (`ENABLED`): DECIDED AND IMPLEMENTED — mirrors `VISIBLE`'s evidence model (observed state change), not `RECEIVES_EVENTS`' (declared CSS capability). Full vertical slice: `disabledState.js` hook (Chaos App, `npm run build`-verified), `ActionabilityCollector._collect_enabled_context()`, `enabled_prompt.py`, `validate_enabled_strategy()`, `OllamaProvider` dispatch, AND `Healer` execution widened in the same pass (no `DISMISS_BLOCKER`-style risky third strategy for this reason, so no reason to split into two review cycles like `RECEIVES_EVENTS` needed). Caught and fixed a real, previously-undiscovered docstring bug in already-shipped `VISIBLE` code along the way (see [Decision + Implementation] entry) — two new regression tests close a real gap in `VISIBLE`'s own test coverage, not just `ENABLED`'s. 26 new tests, 214/214 full suite, pyflakes clean. ~~Not yet live-verified~~ — DONE, 2/2 consistent, after a longer margin-finding story than VISIBLE/RECEIVES_EVENTS (three wrong config values corrected only by direct measurement, not more arithmetic). Working value: `VITE_DISABLED_STATE_MS=11200`. See `LEARNINGS.md` "[Decision + Implementation] Third ActionabilityReason — ENABLED" and "[Verification] Live confirmation: ENABLED's WAIT_AND_RETRY execution"
+- "Mały porządek": DONE — chaos mechanism margin comments now name `DEFAULT_TIMEOUT`/`HEALING_TIMEOUT` explicitly. Found and fixed a real bug along the way: `fill()` never actually used `HEALING_TIMEOUT` (silently relied on Playwright's own matching-by-coincidence default) — now wired explicitly, mirroring `click()`. Added `fill()`'s missing successful-heal-retry test (existed for `click()`, not `fill()`). Removed a genuinely unused import in `chaos_login_page.py`. Also fixed a real regression: the previous commit's `.env.example` edit for `VITE_DISABLED_STATE_MS` hadn't actually landed despite the commit message claiming it had. 215/215, pyflakes clean. No confirmed margin VALUES changed — only their documented derivation. See `LEARNINGS.md` "[Implementation] Mały porządek"

@@ -25,6 +25,23 @@ looking. Fixed by catching all three Healer exception types and
 re-raising the ORIGINAL exception that triggered healing in the first
 place — pytest now reports the same failure it always would have without
 healing enabled at all, which is the documented contract.
+
+BUG FIX (found while documenting chaos_app's .env.example timing
+margins — see LEARNINGS.md "Mały porządek"): fill() never actually
+used settings.healing_timeout at all — it called
+`.fill(value)` with no timeout argument, silently relying on
+Playwright's own internal default (30000ms) instead. HEALING_TIMEOUT=30000
+sat in config/settings.py and every .env/.env.example doing nothing —
+its value happened to numerically match Playwright's unrelated default,
+which is exactly why this went unnoticed: fill()'s real-world behavior
+never visibly changed, so there was nothing to prompt someone to check
+whether the setting was wired up at all. click(), by contrast, has
+always correctly used self.timeout (settings.default_timeout) — this
+asymmetry between the two methods is what prompted re-reading fill()
+closely enough to catch it. Fixed: fill() now explicitly passes
+timeout=self.healing_timeout, matching click()'s pattern and making
+HEALING_TIMEOUT a real, load-bearing setting instead of a documented
+but silently-ignored one.
 """
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeout
 from config.settings import Settings
@@ -51,6 +68,7 @@ class BasePage:
         self.page = page
         self.settings = settings or Settings()
         self.timeout = self.settings.default_timeout
+        self.healing_timeout = self.settings.healing_timeout
         self._healer = None  # lazily constructed, see _get_healer()
 
     def _get_healer(self):
@@ -90,14 +108,14 @@ class BasePage:
 
     def fill(self, selector: str, value: str, healing: bool = False):
         try:
-            self.page.locator(selector).fill(value)
+            self.page.locator(selector).fill(value, timeout=self.healing_timeout)
         except PlaywrightTimeout as e:
             if healing:
                 try:
                     healed_selector = self._get_healer().attempt_heal(selector, e, "fill")
                 except _HEALING_DECLINED_EXCEPTIONS:
                     raise e
-                self.page.locator(healed_selector).fill(value)
+                self.page.locator(healed_selector).fill(value, timeout=self.healing_timeout)
             else:
                 raise
 
