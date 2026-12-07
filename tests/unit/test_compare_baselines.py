@@ -24,6 +24,7 @@ from phoenix.collector.failure_classifier import ActionabilityReason
 from phoenix.healing.actions import ActionabilityStrategyKind
 from scripts.compare_baselines import (
     _BASELINE_PROVIDER_NAME,
+    _CLICK_TARGET_SCENARIOS,
     _EXPECTED_STRATEGY,
     _action_to_dict,
     _check_selector_resolves_live,
@@ -129,10 +130,13 @@ class TestExpectedStrategyGroundTruth:
         assert _EXPECTED_STRATEGY["visible_transient"] == ActionabilityStrategyKind.WAIT_AND_RETRY
 
     def test_locator_resolution_has_no_fixed_ground_truth(self):
-        # By design — see module docstring: correctness there is
-        # checked live against the page, not against a fixed value
-        # (the rotated suffix changes every mount).
         assert "locator_resolution" not in _EXPECTED_STRATEGY
+
+    def test_enabled_permanent_expects_no_safe_recovery(self):
+        assert _EXPECTED_STRATEGY["enabled_permanent"] == ActionabilityStrategyKind.NO_SAFE_RECOVERY
+
+    def test_enabled_transient_expects_wait_and_retry(self):
+        assert _EXPECTED_STRATEGY["enabled_transient"] == ActionabilityStrategyKind.WAIT_AND_RETRY
 
 
 @pytest.mark.unit
@@ -141,16 +145,26 @@ class TestBaselineProviderNameMapping:
         assert _BASELINE_PROVIDER_NAME["locator_resolution"] == "HeuristicProvider"
 
     def test_both_visible_scenarios_map_to_policy_only_provider(self):
-        # Regression guard: an earlier version derived this field from
-        # type(action).__module__, which is the SAME module
-        # ("phoenix.healing.actions") for both baseline providers -
-        # the logged value was silently identical across every
-        # scenario. This dict is the fix; this test protects it.
         assert _BASELINE_PROVIDER_NAME["visible_permanent"] == "PolicyOnlyProvider"
         assert _BASELINE_PROVIDER_NAME["visible_transient"] == "PolicyOnlyProvider"
+
+    def test_both_enabled_scenarios_also_map_to_policy_only_provider(self):
+        assert _BASELINE_PROVIDER_NAME["enabled_permanent"] == "PolicyOnlyProvider"
+        assert _BASELINE_PROVIDER_NAME["enabled_transient"] == "PolicyOnlyProvider"
 
     def test_no_two_scenarios_silently_share_the_wrong_provider(self):
         assert (
             _BASELINE_PROVIDER_NAME["locator_resolution"]
             != _BASELINE_PROVIDER_NAME["visible_permanent"]
         )
+
+
+@pytest.mark.unit
+class TestClickTargetScenarios:
+    def test_only_enabled_scenarios_target_a_click(self):
+        assert _CLICK_TARGET_SCENARIOS == {"enabled_permanent", "enabled_transient"}
+
+    def test_locator_resolution_and_visible_scenarios_are_not_click_targets(self):
+        assert "locator_resolution" not in _CLICK_TARGET_SCENARIOS
+        assert "visible_permanent" not in _CLICK_TARGET_SCENARIOS
+        assert "visible_transient" not in _CLICK_TARGET_SCENARIOS

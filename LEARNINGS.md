@@ -5536,7 +5536,70 @@ second-guessing values already confirmed live, 2/2, in each case.
 `test_base_page.py`. 215/215 full suite, pyflakes clean (including a
 real, newly-surfaced warning in `chaos_login_page.py`, also fixed).
 
+### [Implementation] Baseline comparison widened to `ENABLED` — closing a real gap in Sprint 8's own research loop
+
+Decided per direct discussion: with three `ActionabilityReason` values
+now fully live-verified (`VISIBLE`, `RECEIVES_EVENTS`, `ENABLED`), the
+Sprint 8 baseline comparison (`PolicyOnlyProvider`,
+`scripts/compare_baselines.py`) had only ever been run against
+`VISIBLE` — a real, previously-unaddressed gap in the project's own
+stated RH-1 research loop, not a cosmetic one. Chosen over `EDITABLE`
+(a fourth reason) or `DISMISS_BLOCKER`'s execution risk (a harder,
+separate design problem) because it directly closes a loop the project
+had already opened rather than opening a new one.
+
+**Why this was cheap, not a new design:** `validate_enabled_strategy()`
+was deliberately built (prior session) to reuse `VISIBLE`'s evidence
+model exactly — same `target_state_changed_during_observation` metadata
+key, same rule. `PolicyOnlyProvider` therefore needed only two changes:
+widen the scope-check set from `{VISIBLE}` to `{VISIBLE, ENABLED}`, and
+replace a hardcoded `reason=ActionabilityReason.VISIBLE` in both return
+branches with `reason=context.actionability_reason`.
+
+**A real, previously-latent bug the hardcoded `reason` would have
+produced had this widening not fixed it:** before this change, if
+`PolicyOnlyProvider` had ever been called with an `ENABLED` context
+(it never was, since the scope check rejected anything but `VISIBLE`),
+its returned `ActionabilityStrategy` would have silently CLAIMED
+`reason=VISIBLE` regardless of what it was actually asked to analyze —
+the exact same category of bug already caught once this sprint
+(`baseline_provider` field derived from a method that couldn't
+distinguish providers). Guarded now by a dedicated regression test
+(`test_returned_action_reports_enabled_not_hardcoded_visible`) plus its
+mirror in the other direction (`test_visible_context_still_reports_visible_not_enabled`)
+— confirming the widening didn't silently break the reason it already
+worked for.
+
+**`scripts/compare_baselines.py` widened in parallel:** two new
+scenarios, `enabled_permanent`/`enabled_transient`, mirroring
+`visible_permanent`/`visible_transient`'s naming and ground-truth
+pattern exactly. One real difference needed, not just copy-paste:
+`ENABLED`'s chaos mechanism (`disabledState.js`) lives on the login
+BUTTON, not a form field — `_trigger_failure()` needed a genuine branch
+for `click()` vs. `fill()`, including filling both form fields first
+(fast, no healing needed) to match the real `login()` flow this
+scenario was live-verified against, not an artificially isolated
+button click. `_run_once()`'s own dispatch logic needed ZERO changes —
+its existing `if scenario == "locator_resolution": ... else:` branch
+already routes any non-`locator_resolution` scenario through
+`PolicyOnlyProvider()`, which now correctly handles `ENABLED` contexts
+itself.
+
+10 new unit tests (4 `PolicyOnlyProvider`, 6 `compare_baselines.py`).
+224/224 full suite, pyflakes clean.
+
+**Not yet done: actually running the comparison.** The tooling is
+built and unit-verified — nobody has yet pointed
+`scripts/compare_baselines.py --scenario enabled_permanent`/
+`enabled_transient` at a real Chaos App + Ollama to see whether
+`PolicyOnlyProvider` matches `llama3.2` for `ENABLED` the way it
+already does for `VISIBLE` (5/5 on `VISIBLE`+`locator_resolution`,
+confirmed earlier this sprint). That result is the actual point of
+this slice — everything here is the instrument, not the finding.
+
 ### [Follow-up] Remaining next steps
+
+
 
 
 
@@ -5727,3 +5790,4 @@ real, newly-surfaced warning in `chaos_login_page.py`, also fixed).
 - Sprint 8 Option A `RECEIVES_EVENTS` widening: LIVE-VERIFIED — `WAIT_AND_RETRY` confirmed end-to-end (2/2, `healing_decisions.log` shows `receives_events`/`wait_and_retry`/`accepted:true`/`autonomous`). First attempt (`VITE_POINTER_EVENTS_OVERLAY_MS=3000`) too short — overlay vanished before `click()` was first attempted at all, mirror-image of `VISIBLE`'s margin mistake in the opposite direction. Corrected to `15000`, works. Curiosity: model's `suggested_wait_ms=3000` didn't match its own stated "15 seconds" reasoning, but pipeline latency (click timeout + LLM round-trip) already exceeded the overlay's lifetime by the time the wait even started, so it didn't matter. See `LEARNINGS.md` "[Verification] Live confirmation: RECEIVES_EVENTS' WAIT_AND_RETRY execution"
 - Third `ActionabilityReason` (`ENABLED`): DECIDED AND IMPLEMENTED — mirrors `VISIBLE`'s evidence model (observed state change), not `RECEIVES_EVENTS`' (declared CSS capability). Full vertical slice: `disabledState.js` hook (Chaos App, `npm run build`-verified), `ActionabilityCollector._collect_enabled_context()`, `enabled_prompt.py`, `validate_enabled_strategy()`, `OllamaProvider` dispatch, AND `Healer` execution widened in the same pass (no `DISMISS_BLOCKER`-style risky third strategy for this reason, so no reason to split into two review cycles like `RECEIVES_EVENTS` needed). Caught and fixed a real, previously-undiscovered docstring bug in already-shipped `VISIBLE` code along the way (see [Decision + Implementation] entry) — two new regression tests close a real gap in `VISIBLE`'s own test coverage, not just `ENABLED`'s. 26 new tests, 214/214 full suite, pyflakes clean. ~~Not yet live-verified~~ — DONE, 2/2 consistent, after a longer margin-finding story than VISIBLE/RECEIVES_EVENTS (three wrong config values corrected only by direct measurement, not more arithmetic). Working value: `VITE_DISABLED_STATE_MS=11200`. See `LEARNINGS.md` "[Decision + Implementation] Third ActionabilityReason — ENABLED" and "[Verification] Live confirmation: ENABLED's WAIT_AND_RETRY execution"
 - "Mały porządek": DONE — chaos mechanism margin comments now name `DEFAULT_TIMEOUT`/`HEALING_TIMEOUT` explicitly. Found and fixed a real bug along the way: `fill()` never actually used `HEALING_TIMEOUT` (silently relied on Playwright's own matching-by-coincidence default) — now wired explicitly, mirroring `click()`. Added `fill()`'s missing successful-heal-retry test (existed for `click()`, not `fill()`). Removed a genuinely unused import in `chaos_login_page.py`. Also fixed a real regression: the previous commit's `.env.example` edit for `VITE_DISABLED_STATE_MS` hadn't actually landed despite the commit message claiming it had. 215/215, pyflakes clean. No confirmed margin VALUES changed — only their documented derivation. See `LEARNINGS.md` "[Implementation] Mały porządek"
+- Baseline comparison widened to `ENABLED`: `PolicyOnlyProvider` scope-check widened to `{VISIBLE, ENABLED}`, hardcoded `reason=VISIBLE` replaced with `reason=context.actionability_reason` (a real latent bug this fixed before it ever fired). `scripts/compare_baselines.py` gained `enabled_permanent`/`enabled_transient` scenarios (click() on the login button, not fill()). 10 new tests, 224/224 full suite, pyflakes clean. **Not yet run live** — the tooling exists, nobody has pointed it at a real Chaos App + Ollama for `ENABLED` yet. See `LEARNINGS.md` "[Implementation] Baseline comparison widened to ENABLED"

@@ -81,13 +81,62 @@ class TestPolicyOnlyProviderVisible:
         # weaker, declaration-based evidence isn't a fair comparison
         # target for a policy-only baseline.
         context = _context(actionability_reason=ActionabilityReason.RECEIVES_EVENTS)
-        with pytest.raises(NotImplementedError, match="ACTIONABILITY/VISIBLE only"):
+        with pytest.raises(NotImplementedError, match="ACTIONABILITY/"):
             PolicyOnlyProvider().analyze_failure(context)
 
     def test_raises_not_implemented_for_locator_resolution(self):
         context = _context(category=FailureCategory.LOCATOR_RESOLUTION, actionability_reason=None)
-        with pytest.raises(NotImplementedError, match="ACTIONABILITY/VISIBLE only"):
+        with pytest.raises(NotImplementedError, match="ACTIONABILITY/"):
             PolicyOnlyProvider().analyze_failure(context)
 
     def test_health_check_always_true_no_network_dependency(self):
         assert PolicyOnlyProvider().health_check() is True
+
+
+@pytest.mark.unit
+class TestPolicyOnlyProviderEnabled:
+    def test_state_changed_yields_wait_and_retry(self):
+        context = _context(
+            actionability_reason=ActionabilityReason.ENABLED,
+            collector_metadata={
+                "target_state_changed_during_observation": True,
+                "observation_window_ms": 1200,
+            },
+        )
+        result = PolicyOnlyProvider().analyze_failure(context)
+
+        assert isinstance(result.action, ActionabilityStrategy)
+        assert result.action.strategy == ActionabilityStrategyKind.WAIT_AND_RETRY
+        assert result.action.suggested_wait_ms == 1200
+        assert result.action.confidence == 1.0
+
+    def test_state_unchanged_yields_no_safe_recovery(self):
+        context = _context(
+            actionability_reason=ActionabilityReason.ENABLED,
+            collector_metadata={
+                "target_state_changed_during_observation": False,
+                "observation_window_ms": 1200,
+            },
+        )
+        result = PolicyOnlyProvider().analyze_failure(context)
+
+        assert result.action.strategy == ActionabilityStrategyKind.NO_SAFE_RECOVERY
+        assert result.action.confidence == 1.0
+
+    def test_returned_action_reports_enabled_not_hardcoded_visible(self):
+        context = _context(
+            actionability_reason=ActionabilityReason.ENABLED,
+            collector_metadata={"target_state_changed_during_observation": True},
+        )
+        result = PolicyOnlyProvider().analyze_failure(context)
+
+        assert result.action.reason == ActionabilityReason.ENABLED
+
+    def test_visible_context_still_reports_visible_not_enabled(self):
+        context = _context(
+            actionability_reason=ActionabilityReason.VISIBLE,
+            collector_metadata={"target_state_changed_during_observation": True},
+        )
+        result = PolicyOnlyProvider().analyze_failure(context)
+
+        assert result.action.reason == ActionabilityReason.VISIBLE

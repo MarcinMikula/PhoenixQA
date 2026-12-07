@@ -29,10 +29,21 @@ USAGE:
     python -m scripts.compare_baselines --scenario visible_permanent
 
     # visible_transient — chaos_app/.env needs
-    # VITE_VISIBILITY_DELAY_MODE=transient, VITE_VISIBILITY_DELAY_MS=30500
-    # (see LEARNINGS.md "A wrong first attempt at TRANSIENT reveals a
-    # real architectural fact" for why 30500, not something shorter)
+    # VITE_VISIBILITY_DELAY_MODE=transient, VITE_VISIBILITY_DELAY_MS=30800
+    # (the live-verified working value — see LEARNINGS.md "Margin
+    # correction"; NOT 30500/32000, both confirmed to miss)
     python -m scripts.compare_baselines --scenario visible_transient
+
+    # enabled_permanent — chaos_app/.env needs
+    # VITE_DISABLED_STATE_MODE=permanent
+    python -m scripts.compare_baselines --scenario enabled_permanent
+
+    # enabled_transient — chaos_app/.env needs
+    # VITE_DISABLED_STATE_MODE=transient, VITE_DISABLED_STATE_MS=11200
+    # (the live-verified working value — see LEARNINGS.md "Live
+    # confirmation: ENABLED's WAIT_AND_RETRY execution"; three earlier
+    # guesses — 15000, 10800, 12000 — all missed this window)
+    python -m scripts.compare_baselines --scenario enabled_transient
 
 Results print to the terminal AND append to
 baseline_comparison_results.jsonl (one line per run, same JSON-lines
@@ -46,12 +57,17 @@ GROUND TRUTH — how each scenario's "correct" answer is known:
     (page.locator(selector).count() == 1). This checks the SAME thing
     Healer's own retry would check — Option C's "technical success"
     framing (see LEARNINGS.md Gap #11), not business correctness.
-  visible_permanent / visible_transient: ground truth is the scenario
-    itself, chosen via --scenario, matching the exact two shapes
-    live-verified against llama3.2 in Sprint 6B
-    ("VISIBLE/PERMANENT confirmed live", "VISIBLE/TRANSIENT confirmed
-    live") — permanent => NO_SAFE_RECOVERY is correct,
-    transient => WAIT_AND_RETRY is correct.
+  visible_permanent / visible_transient / enabled_permanent /
+  enabled_transient: ground truth is the scenario itself, chosen via
+  --scenario, matching the ground-truth shapes live-verified against
+  llama3.2 in Sprint 6B/8 — permanent => NO_SAFE_RECOVERY is correct,
+  transient => WAIT_AND_RETRY is correct. The *_permanent/*_transient
+  naming convention is shared across both reasons deliberately — same
+  two ground truths, same two baseline-provider decision branches
+  (PolicyOnlyProvider's rule is identical for VISIBLE and ENABLED by
+  design — see policy_only_provider.py's module docstring), only the
+  target element/action differs (password field fill() vs. login
+  button click()).
 """
 import argparse
 import json
@@ -77,6 +93,8 @@ RESULTS_PATH = "baseline_comparison_results.jsonl"
 _EXPECTED_STRATEGY = {
     "visible_permanent": ActionabilityStrategyKind.NO_SAFE_RECOVERY,
     "visible_transient": ActionabilityStrategyKind.WAIT_AND_RETRY,
+    "enabled_permanent": ActionabilityStrategyKind.NO_SAFE_RECOVERY,
+    "enabled_transient": ActionabilityStrategyKind.WAIT_AND_RETRY,
 }
 
 # Which baseline provider handles which scenario — kept as an explicit
@@ -91,7 +109,15 @@ _BASELINE_PROVIDER_NAME = {
     "locator_resolution": "HeuristicProvider",
     "visible_permanent": "PolicyOnlyProvider",
     "visible_transient": "PolicyOnlyProvider",
+    "enabled_permanent": "PolicyOnlyProvider",
+    "enabled_transient": "PolicyOnlyProvider",
 }
+
+# Scenarios whose target action is click() on the login button, not
+# fill() on a form field — ENABLED's chaos mechanism (disabledState.js)
+# lives on the button, unlike VISIBLE's (visibilityDelay.jsx, on the
+# password input).
+_CLICK_TARGET_SCENARIOS = frozenset({"enabled_permanent", "enabled_transient"})
 
 
 def _trigger_failure(page, scenario: str, settings: Settings):
@@ -115,6 +141,10 @@ def _trigger_failure(page, scenario: str, settings: Settings):
 
     if scenario == "locator_resolution":
         selector, value = login_page.INPUT_USERNAME, "admin"
+    elif scenario in _CLICK_TARGET_SCENARIOS:
+        page.locator(login_page.INPUT_USERNAME).fill("admin")
+        page.locator(login_page.INPUT_PASSWORD).fill("secret")
+        selector, value = login_page.BTN_SUBMIT, None
     else:
         # Both visible_permanent and visible_transient target the
         # password field — see visibilityDelay.jsx / README.md's Chaos
@@ -122,9 +152,14 @@ def _trigger_failure(page, scenario: str, settings: Settings):
         selector, value = login_page.INPUT_PASSWORD, "secret"
 
     try:
-        page.locator(selector).fill(value)
+        if scenario in _CLICK_TARGET_SCENARIOS:
+            page.locator(selector).click()
+            original_code = "click"
+        else:
+            page.locator(selector).fill(value)
+            original_code = "fill"
     except PlaywrightTimeout as e:
-        return selector, "fill", e
+        return selector, original_code, e
 
     raise RuntimeError(
         f"Expected '{selector}' to fail for scenario '{scenario}' but it "
@@ -247,7 +282,10 @@ def main():
     parser.add_argument(
         "--scenario",
         required=True,
-        choices=["locator_resolution", "visible_permanent", "visible_transient"],
+        choices=[
+            "locator_resolution", "visible_permanent", "visible_transient",
+            "enabled_permanent", "enabled_transient",
+        ],
     )
     parser.add_argument("--runs", type=int, default=1, help="Number of repeated runs.")
     parser.add_argument(
